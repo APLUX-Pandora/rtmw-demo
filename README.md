@@ -91,7 +91,7 @@ The model folders set the pose model and the detector, `precision` and `detector
 | Where | Pose model | Detector | Precision |
 | --- | --- | --- | --- |
 | Python | `model_dir` argument | `detector` argument | `precision` / `detector_precision` |
-| GStreamer element | `model=` property | `detector=` property | `precision=` property |
+| GStreamer element (`pandorartmwinfer`) | `model=` property | `detector=` property | `precision=` / `detector-precision=` |
 | GStreamer examples | `MODEL=` env var | `DETECTOR=` env var | `PRECISION=` env var |
 | Web Demo | Model selector (`--model`) | Detector selector (`--detector`) | Precision selector (`--precision`) |
 
@@ -99,7 +99,7 @@ More in the [Python API](sdk/PYTHON_API.md) and [examples](examples/README.md).
 
 ## 5. GStreamer
 
-`pandorartmw` adds 133-keypoint whole-body pose estimation to video pipelines built from the board's hardware elements. Decode a video, estimate poses, draw skeletons with `pandoraoverlay`, and stream over RTSP:
+`pandorartmwpreproc`, `pandorartmwinfer`, and `pandorartmwpost` form a three-stage pipelined GStreamer chain that adds 133-keypoint whole-body pose estimation to hardware video pipelines. Decode a video, estimate poses, draw skeletons with `pandoraoverlay`, and stream over RTSP:
 
 ```bash
 source gstreamer/setup_env.sh
@@ -116,7 +116,7 @@ Open the printed `rtsp://` address in VLC or ffplay on your computer. More in th
 - [C ABI](docs/C_ABI.md): native integration
 - [Examples](examples/README.md): runnable Python and C examples
 - [GStreamer guide](gstreamer/README.md): hardware video pipelines, basics and multi-stream examples
-- [GStreamer plugin API](gstreamer/PLUGIN_API.md): `pandorartmw` and `pandoraoverlay` pads, properties and metadata
+- [GStreamer plugin API](gstreamer/PLUGIN_API.md): `pandorartmwpreproc`, `pandorartmwinfer`, `pandorartmwpost` and `pandoraoverlay` pads, properties and metadata
 - [Web Demo guide](demo/README.md): standalone Python single-image and GStreamer multi-stream Web UIs
 
 ## License

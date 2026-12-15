@@ -1,14 +1,16 @@
 #!/bin/bash
 # 02 Many streams with one model: hardware-decode N videos (1-32) to NV12 (GBM) directly into
-# one pandorartmw element (fused NV12 NEON fast path, no videoconvert to RGB), combine into
-# one grid, and serve as RTSP.
+# one three-stage v2 chain (pandorartmwpreproc -> pandorartmwinfer -> pandorartmwpost, Adreno EGL/GLES
+# zero-copy NV12 with CPU NEON fallback, no videoconvert to RGB), combine into one grid, and serve as RTSP.
 #   grid:  1920x1080; 1-4 streams 2x2, 5-9 3x3, 10-16 4x4, 17-25 5x5, 26-32 6x6
 #   usage:  gstreamer/examples/02_many_streams.sh [N=4]
 #           gstreamer/examples/02_many_streams.sh [INPUT.mp4] [N=4]
 #           DETECT="1 3 5 7" gstreamer/examples/02_many_streams.sh 8
+#           INTERVAL=1 gstreamer/examples/02_many_streams.sh 16
 #   watch:  rtsp://<board-ip>:8554/overview (one player at a time). Ctrl-C stops both.
-#   env:    DETECT (default: all streams), MODEL, DETECTOR, PRECISION, SCORE_THRESHOLD, MAX_DETECTIONS,
-#           OVERLAY, ANALYSIS_FPS (default 10), PORT (default 8554), UDP_PORT (default 5600)
+#   env:    DETECT (default: all streams), MODEL, DETECTOR, PRECISION, BACKEND (default: auto),
+#           INTERVAL (default: 0), DEVICE_ID (default: 0), SCORE_THRESHOLD, MAX_DETECTIONS,
+#           OVERLAY, PORT (default 8554), UDP_PORT (default 5600)
 set -u
 . "$(dirname "$0")/_common.sh"
 if [ $# -eq 1 ] && [ -n "$1" ] && case "$1" in *[!0-9]*) false ;; *) true ;; esac; then
@@ -18,8 +20,8 @@ else
 fi
 require_input_video "$IN"
 PORT=${PORT:-8554}; UDP_PORT=${UDP_PORT:-5600}; LOG=many_streams.log
-case "$N" in ''|*[!0-9]*) echo "N must be 1 to 32 (one pandorartmw takes up to 32 streams)" >&2; exit 1 ;; esac
-[ "$N" -ge 1 ] && [ "$N" -le 32 ] || { echo "N must be 1 to 32 (one pandorartmw takes up to 32 streams)" >&2; exit 1; }
+case "$N" in ''|*[!0-9]*) echo "N must be 1 to 32 (one pandorartmwpreproc takes up to 32 streams)" >&2; exit 1 ;; esac
+[ "$N" -ge 1 ] && [ "$N" -le 32 ] || { echo "N must be 1 to 32 (one pandorartmwpreproc takes up to 32 streams)" >&2; exit 1; }
 DETECT=${DETECT:-$(seq -s ' ' 0 $((N - 1)))}
 for i in $DETECT; do
   case $i in *[!0-9]*) echo "DETECT lists stream numbers, for example \"0 2\"" >&2; exit 1 ;; esac
@@ -29,15 +31,15 @@ loop_source "$IN"
 G=2; while [ $((G * G)) -lt "$N" ]; do G=$((G + 1)); done
 W=1920; H=1080; TW=$((W / G / 2 * 2)); TH=$((H / G / 2 * 2))
 ulimit -n 65536
-P="pandorartmw name=pose model=$MODEL detector=$DETECTOR precision=$PRECISION score-threshold=$SCORE_THRESHOLD max-detections=$MAX_DETECTIONS analysis-fps=${ANALYSIS_FPS:-10}"
-P="$P $COMPOSER name=mix background=0 $COMPOSER_OPTS"
-for i in $(seq 0 $((N-1))); do P="$P sink_$i::position=<$(( (i%G)*TW )),$(( (i/G)*TH ))> sink_$i::dimensions=<$TW,$TH>"; done
+P="pandorartmwpreproc name=pre backend=$BACKEND interval=$INTERVAL ! $QUEUE ! pandorartmwinfer name=inf model=$MODEL detector=$DETECTOR precision=$PRECISION device-id=$DEVICE_ID ! $QUEUE ! pandorartmwpost name=post score-threshold=$SCORE_THRESHOLD max-detections=$MAX_DETECTIONS"
+P="$P $COMPOSER name=mix background=$COMPOSER_BG $COMPOSER_OPTS"
+for i in $(seq 0 $((N-1))); do P="$P $(composer_pad_opts $i $(( (i%G)*TW )) $(( (i/G)*TH )) $TW $TH)"; done
 P="$P ! $HW_CAPS,width=$W,height=$H ! $QUEUE"
-P="$P ! $H264_ENC control-rate=constant target-bitrate=8000000 idr-interval=30 ! h264parse"
+P="$P ! $H264_ENC $(h264_enc_opts 8000000) ! h264parse"
 P="$P ! rtph264pay pt=96 config-interval=1 ! udpsink host=127.0.0.1 port=$UDP_PORT sync=true"
 for i in $(seq 0 $((N-1))); do
   case " $DETECT " in
-    *" $i "*) P="$P $SRC ! $QUEUE ! $H264_DEC ! $HW_CAPS ! $QUEUE ! pose.sink_$i pose.src_$i ! $QUEUE ! $OVERLAY draw-boxes=$DRAW_BOXES ! mix.sink_$i" ;;
+    *" $i "*) P="$P $SRC ! $QUEUE ! $H264_DEC ! $HW_CAPS ! $QUEUE ! pre.sink_$i post.src_$i ! $QUEUE ! $OVERLAY draw-boxes=$DRAW_BOXES ! mix.sink_$i" ;;
     *)        P="$P $SRC ! $QUEUE ! $H264_DEC ! $HW_CAPS ! $QUEUE ! mix.sink_$i" ;;
   esac
 done
@@ -64,7 +66,7 @@ c0=$(cpu)
 while sleep 5; do
   if ! kill -0 $pipeline 2> /dev/null || grep -q "^ERROR:" "$LOG"; then
     stop; echo "The pipeline stopped; see $LOG" >&2
-    grep -q "Codec2 encountered" "$LOG" && echo "The board ran out of hardware video sessions: QCS8550 with this image runs at most 16 decoders next to the encoder, at any resolution." >&2
+    grep -q "Codec2 encountered" "$LOG" && echo "The board ran out of hardware video sessions: see basics/README.md for hardware decoder session limits." >&2
     show_errors "$LOG"; exit 1
   fi
   check_server

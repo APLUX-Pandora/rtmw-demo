@@ -1,12 +1,12 @@
-/* 04 Read whole-body poses of pandorartmw in your own C code.
+/* 04 Read whole-body poses from the v2 three-element RTMW chain in your own C code.
  *
- * Builds the pipeline of 01 without the encoder (hardware-decoded NV12 GBM feeding directly
- * into pandorartmw on its fused NV12 NEON fast path, without videoconvert to RGB), and
- * reads GstVideoRegionOfInterestMeta (ObjectDetection + PoseEstimation) on every 30th frame
+ * Builds the straight-line pipeline of 01 without the encoder (hardware-decoded NV12 GBM feeding
+ * directly into pandorartmwpreproc -> pandorartmwinfer -> pandorartmwpost without videoconvert to RGB),
+ * and reads GstVideoRegionOfInterestMeta (ObjectDetection + PoseEstimation) on every 30th frame
  * in a pad probe.
  *   build:  gstreamer/examples/04_read_results/build.sh
  *   usage:  gstreamer/examples/04_read_results/read_results [INPUT.mp4=samples/videos/duo_workout.mp4]
- *   env:    MODEL, DETECTOR, PRECISION, SCORE_THRESHOLD, MAX_DETECTIONS (as in 01)
+ *   env:    MODEL, DETECTOR, PRECISION, BACKEND, INTERVAL, DEVICE_ID, SCORE_THRESHOLD, MAX_DETECTIONS (as in 01)
  */
 #include <gst/gst.h>
 #include <gst/video/video.h>
@@ -91,12 +91,15 @@ static gchar *shell(const gchar *command) {
 
 int main(int argc, char **argv) {
     gst_init(&argc, &argv);
-    GstElementFactory *factory = gst_element_factory_find("pandorartmw");
-    if (!factory) {
-        fprintf(stderr, "pandorartmw cannot be loaded; run first: source gstreamer/setup_env.sh\n");
-        return 1;
+    const char *req[] = {"pandorartmwpreproc", "pandorartmwinfer", "pandorartmwpost"};
+    for (int i = 0; i < 3; ++i) {
+        GstElementFactory *factory = gst_element_factory_find(req[i]);
+        if (!factory) {
+            fprintf(stderr, "%s cannot be loaded; run first: source gstreamer/setup_env.sh\n", req[i]);
+            return 1;
+        }
+        gst_object_unref(factory);
     }
-    gst_object_unref(factory);
     gchar *here = g_path_get_dirname(argv[0]);
     gchar *examples = g_build_filename(here, "..", NULL);
     gchar *default_source = g_build_filename(examples, "..", "..", "samples", "videos", "duo_workout.mp4", NULL);
@@ -120,14 +123,19 @@ int main(int argc, char **argv) {
     const char *model = getenv("MODEL") ? getenv("MODEL") : default_model;
     const char *det = getenv("DETECTOR") ? getenv("DETECTOR") : default_det;
     const char *prec = getenv("PRECISION") ? getenv("PRECISION") : "w8a16";
+    const char *backend = getenv("BACKEND") ? getenv("BACKEND") : "auto";
+    const char *interval = getenv("INTERVAL") ? getenv("INTERVAL") : "0";
+    const char *device_id = getenv("DEVICE_ID") ? getenv("DEVICE_ID") : "0";
     const char *sthr = getenv("SCORE_THRESHOLD") ? getenv("SCORE_THRESHOLD") : "0.5";
     const char *mdet = getenv("MAX_DETECTIONS") ? getenv("MAX_DETECTIONS") : "32";
 
     gchar *desc = g_strdup_printf(
         "filesrc location=\"%s\" ! qtdemux ! h264parse ! %s "
-        "! pandorartmw model=\"%s\" detector=\"%s\" precision=%s score-threshold=%s max-detections=%s "
+        "! queue ! pandorartmwpreproc backend=%s interval=%s "
+        "! queue ! pandorartmwinfer model=\"%s\" detector=\"%s\" precision=%s device-id=%s "
+        "! queue ! pandorartmwpost score-threshold=%s max-detections=%s "
         "! fakesink name=sink",
-        source, decoder, model, det, prec, sthr, mdet);
+        source, decoder, backend, interval, model, det, prec, device_id, sthr, mdet);
     g_free(decoder);
     g_free(default_source);
     g_free(default_model);

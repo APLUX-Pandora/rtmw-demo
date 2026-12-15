@@ -51,6 +51,7 @@ function detLabel(name) {
 function refresh() {
   $('estimate').disabled = running || !info || items.length !== 1;
   $('clear').disabled = running || items.length === 0;
+  $('upload').disabled = running;
   $('model').disabled = $('detector').disabled = $('precision').disabled = running || !current;
   $('input-placeholder').hidden = items.length > 0;
   $('input-title').textContent = items.length ? items[0].name : 'Choose an image';
@@ -236,16 +237,17 @@ async function switchModel(name, detector, precision) {
 async function estimate() {
   running = true; refresh(); $('progress').hidden = false; document.body.classList.add('busy');
   setStatus('Estimating whole-body poses…');
+  const snapshot = items.slice();
   const form = new FormData();
   form.append('score_threshold', $('score').value);
   form.append('max_detections', $('max-det').value);
-  for (const item of items) item.sample ? form.append('sample', item.sample) : form.append('image', item.file);
+  for (const item of snapshot) item.sample ? form.append('sample', item.sample) : form.append('image', item.file);
   try {
     const response = await fetch('/api/estimate', {method: 'POST', body: form});
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
     $('results').className = 'results';
-    $('results').replaceChildren(...data.results.map((r, i) => render(items[i], r)));
+    $('results').replaceChildren(...data.results.map((r, i) => render(snapshot[i], r)));
     $('result-placeholder').hidden = true;
     const persons = data.results.reduce((n, r) => n + r.persons.length, 0);
     $('m-persons').textContent = persons;
@@ -261,7 +263,7 @@ async function init() {
   $('score').oninput = () => { $('score-value').textContent = Number($('score').value).toFixed(2); };
   $('kpt').oninput = () => { $('kpt-value').textContent = Number($('kpt').value).toFixed(2); redrawLast(); };
   $('draw-boxes').onchange = redrawLast;
-  $('upload').onchange = () => { for (const file of $('upload').files) add({name: file.name, url: URL.createObjectURL(file), file}); $('upload').value = ''; };
+  $('upload').onchange = () => { if (running) { $('upload').value = ''; return; } for (const file of $('upload').files) add({name: file.name, url: URL.createObjectURL(file), file}); $('upload').value = ''; };
   $('clear').onclick = () => { revokeObjectUrls(items); items = []; clearResults(); refresh(); };
   $('estimate').onclick = estimate;
   $('model').onchange = () => {

@@ -1,6 +1,6 @@
 # Source it: `source gstreamer/setup_env.sh` (from the Demo root, or by its path from anywhere).
-# Makes pandorartmw and pandoraoverlay in gstreamer/plugins loadable.
-# pandorartmw uses the SDK library in sdk/lib and the Pandora Runtime library of the Runtime
+# Makes pandorartmwpreproc, pandorartmwinfer, pandorartmwpost and pandoraoverlay in gstreamer/plugins loadable.
+# The RTMW elements use the SDK library in sdk/lib and the Pandora Runtime library of the Runtime
 # wheel installed in the Demo's environment (see Install): the active virtual environment, else
 # the Demo's .venv. The Runtime library is never copied.
 _pandora_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -11,9 +11,11 @@ if [ -z "$_pandora_runtime" ]; then
 else
   export LD_LIBRARY_PATH="$_pandora_runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export GST_PLUGIN_PATH="$_pandora_root/gstreamer/plugins${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
-  gst-inspect-1.0 pandorartmw > /dev/null 2>&1 \
+  gst-inspect-1.0 pandorartmwpreproc > /dev/null 2>&1 \
+    && gst-inspect-1.0 pandorartmwinfer > /dev/null 2>&1 \
+    && gst-inspect-1.0 pandorartmwpost > /dev/null 2>&1 \
     && gst-inspect-1.0 pandoraoverlay > /dev/null 2>&1 \
-    && echo "pandorartmw and pandoraoverlay are ready" \
-    || echo "cannot load the elements; run: gst-inspect-1.0 pandorartmw"
+    && echo "pandorartmwpreproc, pandorartmwinfer, pandorartmwpost and pandoraoverlay are ready" \
+    || echo "cannot load the elements; run: gst-inspect-1.0 pandorartmwpreproc"
 fi
 unset _pandora_root _pandora_python _pandora_runtime

@@ -5,7 +5,7 @@ from ._image import NV12Image
 from ._model import Pose, PoseEstimationModel, Poses
 from ._runtime import CpuOptions, QnnOptions, Runtime, RuntimeNativeError
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "PoseEstimationModel",

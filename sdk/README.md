@@ -35,8 +35,10 @@ with PoseEstimationModel.from_pretrained(
     precision="w8a16",
     detector_precision="w8a16",
 ) as model:
-    poses = model("examples/assets/bus_stop.jpg")
-    print(len(poses), poses.keypoints.shape, poses.inference_ms)
+    poses = model("examples/assets/bus_stop.jpg", score_threshold=0.5)
+    batch = model.estimate_batch(["examples/assets/bus_stop.jpg", "examples/assets/street.jpg"])
+
+print(len(poses), poses.keypoints.shape, poses.inference_ms)
 ```
 
 ## Documentation

@@ -1,23 +1,23 @@
 # GStreamer
 
-Run real-time person detection and 133-keypoint whole-body pose estimation on Qualcomm NPU directly inside hardware video pipelines. `pandorartmw` is a multi-stream GStreamer element: place it after the board's hardware decoder, and it detects people with its built-in RTMDet companion detector and estimates 133-keypoint whole-body poses (body, feet, face and both hands) in every frame. `pandoraoverlay` draws the skeletons (and optional bounding boxes) in-place on NV12 buffers.
+Run real-time 133-keypoint whole-body pose estimation (body, feet, face and both hands) in hardware video pipelines on Qualcomm NPUs. `pandorartmwpreproc`, `pandorartmwinfer`, and `pandorartmwpost` form a three-stage pipelined GStreamer chain: put them straight after the board's hardware decoder, and they detect people and estimate 133-keypoint skeletons with frame-accurate synchronization. `pandoraoverlay` draws the skeletons in-place on NV12 frames.
 
-![Two people with 133-keypoint whole-body skeletons drawn by pandoraoverlay](assets/quick_start.jpg)
+![Whole-body pose skeleton drawn by pandoraoverlay](assets/quick_start.jpg)
 
 ## Quick start
 
-Decode a video file, estimate 133-keypoint whole-body poses, encode the result and serve it as an RTSP stream from the board. Then watch it on your computer.
+Decode a video file, detect people and estimate 133-keypoint whole-body poses, draw skeletons, encode the result and serve it as an RTSP stream from the board. Then watch it on your computer.
 
 ```text
-video file ─► hardware decoder ─► pandorartmw ─► pandoraoverlay ─► hardware encoder ─► RTSP stream
-                                   person + 133-kpt  draws skeletons
+video file ─► hardware decoder ─► pandorartmwpreproc ─► pandorartmwinfer ─► pandorartmwpost ─► pandoraoverlay ─► hardware encoder ─► RTSP stream
+              NV12 (GBM)          EGL/CPU batch         RTMDet + RTMW NPU   SimCC & meta       draw skeletons
 ```
 
-On the board, from the Demo root, after [Install](../README.md#1-install) and [Get the model](../README.md#2-get-the-model), run the quick start with the bundled sample video in `samples/videos/`:
+On the board, from the Demo root, after [Install](../README.md#1-install) and [Get the model](../README.md#2-get-the-model):
 
 ```bash
 source gstreamer/setup_env.sh          # makes the elements loadable
-gstreamer/examples/01_quick_start.sh samples/videos/duo_workout.mp4
+gstreamer/examples/01_quick_start.sh   # serves the result as an RTSP stream
 ```
 
 It prints the stream's address:
@@ -32,50 +32,37 @@ On your computer, open that address in VLC (**Media › Open Network Stream**) o
 ffplay -rtsp_transport tcp rtsp://<board-ip>:8554/pose
 ```
 
-You see the video with 133-keypoint whole-body skeletons overlaid. Open the stream in one player at a time. Pass your own H.264 MP4 as the first argument (`gstreamer/examples/01_quick_start.sh my_video.mp4`). Press `Ctrl-C` on the board to stop it.
+You should see the bundled `samples/videos/duo_workout.mp4` video playing in a loop with 133-keypoint whole-body skeletons drawn on both people. Open the stream in one player at a time. Pass your own H.264 MP4 file as the first argument (`gstreamer/examples/01_quick_start.sh /path/to/video.mp4`). Press `Ctrl-C` on the board to stop it.
 
 ### The pipeline
 
 This is the pipeline in `01_quick_start.sh`. `gst-rtsp-server` runs it when a player connects:
 
 ```text
-multifilesrc loop=true ! h264parse ! identity sync=true   # read looped H.264 in real time
-  ! qtic2vdec ! video/x-raw(memory:GBM),format=NV12       # hardware decode to NV12
-  ! pandorartmw model=models/rtmw_s detector=models/rtmdet_nano_person precision=w8a16
-                                                           # person detection + 133-kpt pose on NPU
-  ! pandoraoverlay draw-boxes=false                        # draw skeletons in-place on NV12
-  ! qtic2venc ! h264parse ! rtph264pay name=pay0           # hardware encode and send over RTSP
+multifilesrc ! h264parse ! identity sync=true                      # read looped H.264 stream at native frame rate
+  ! qtic2vdec ! video/x-raw(memory:GBM),format=NV12                # hardware decode to NV12 (do not convert to RGB)
+  ! queue ! pandorartmwpreproc backend=auto interval=0             # Adreno EGL/GLES zero-copy NV12 batching (CPU fallback)
+  ! queue ! pandorartmwinfer model=models/rtmw_s                   # RTMDet person detection + RTMW pose on Qualcomm NPU
+      detector=models/rtmdet_nano_person precision=w8a16
+  ! queue ! pandorartmwpost score-threshold=0.5 max-detections=32  # stateless SimCC decode + ROI/Pose/PandoraDrawing meta
+  ! pandoraoverlay draw-boxes=false                                # draw 133-keypoint skeletons in-place on NV12
+  ! qtic2venc ! h264parse ! rtph264pay name=pay0                   # hardware encode and serve over RTSP
 ```
 
-To add whole-body pose estimation to a pipeline of your own, insert `pandorartmw model=models/rtmw_s detector=models/rtmdet_nano_person precision=w8a16` right after the decoder, and `pandoraoverlay draw-boxes=false` right after it (always before scaling, cropping or composition).
-
-`pandorartmw` natively supports `NV12` (`memory:GBM` or system memory), `RGB`, and `BGR`. Feed hardware-decoded `NV12` directly into `pandorartmw` — it automatically detects the format and colorimetry (`BT.601` / `BT.709`) and uses the fused `pandora-vision` NV12 NEON preprocessing fast path with no extra parameters. Do **not** insert `videoconvert ! video/x-raw,format=RGB` before `pandorartmw`, as that adds CPU color conversion and bypasses the fused NV12 fast path.
+To add whole-body pose estimation to a pipeline of your own, insert `queue ! pandorartmwpreproc ! queue ! pandorartmwinfer model=models/rtmw_s detector=models/rtmdet_nano_person precision=w8a16 ! queue ! pandorartmwpost` right after the hardware decoder, and `pandoraoverlay draw-boxes=false` after it.
 
 ### Change the settings
 
-| Property | Default | Meaning |
-| --- | --- | --- |
-| `model` | required | Pose model folder (`models/rtmw_s`, `rtmw_m`, `rtmw_l`) |
-| `detector` | optional (`NULL`) | Built-in person detector folder (`models/rtmdet_nano_person` or `models/rtmdet_m_person`); omit to consume upstream `GstVideoRegionOfInterestMeta` person boxes (e.g. from `pandorayolov5`) |
-| `precision` | `w8a16` | Quantization precision loaded from the model folder(s) |
-| `score-threshold` | `0.5` | Minimum person detection confidence in `(0, 1]` (built-in detector mode) |
-| `max-detections` | `32` | Maximum persons per frame sent to RTMW (`1..300`) |
-| `analysis-fps` | `10.0` | Target NPU analysis rate per stream |
+| Property | Element | Default | Meaning |
+| --- | --- | --- | --- |
+| `backend` | `pandorartmwpreproc` | `"auto"` | `auto` (Adreno EGL/GLES on GBM NV12 with CPU NEON fallback), `egl`, or `cpu` |
+| `interval` | `pandorartmwpreproc` | `0` | Skip N frames between NPU runs (`0` = every frame; live) |
+| `model` / `detector` | `pandorartmwinfer` | — | Pose model and companion person detector folders |
+| `device-id` | `pandorartmwinfer` | `0` | NPU device index (`0` on single-NPU SoCs; `0` or `1` on dual-NPU SoCs) |
+| `score-threshold` | `pandorartmwpost` | `0.5` | Minimum person confidence in `(0, 1]` (live) |
+| `max-detections` | `pandorartmwpost` | `32` | Maximum people per frame in `1..300` (live; see [Keypoints](PLUGIN_API.md#keypoints)) |
 
-#### Switching built-in detectors vs using an external detector (e.g. YOLOv5s)
-
-```bash
-# Built-in RTMDet-nano (fastest)
-DETECTOR=models/rtmdet_nano_person gstreamer/examples/01_quick_start.sh
-
-# Built-in RTMDet-m (higher person recall)
-DETECTOR=models/rtmdet_m_person gstreamer/examples/01_quick_start.sh
-
-# External detector (YOLOv5s person detection -> pose-only pandorartmw)
-YOLOV5_REPO=/path/to/YOLOv5 gstreamer/examples/06_with_yolov5.sh
-```
-
-The examples accept `MODEL`, `DETECTOR`, `PRECISION`, `SCORE_THRESHOLD`, `MAX_DETECTIONS`, `ANALYSIS_FPS`, and `DRAW_BOXES` (default `false`) as environment variables. Thresholds, `max-detections` and `analysis-fps` can also change while the pipeline runs. See [PLUGIN_API.md](PLUGIN_API.md) for every property, [Keypoints](PLUGIN_API.md#keypoints), `pandoraoverlay` properties and buffer metadata.
+All examples accept `MODEL`, `DETECTOR`, `PRECISION`, `BACKEND`, `INTERVAL`, `DEVICE_ID`, `SCORE_THRESHOLD`, and `MAX_DETECTIONS` as environment variables. `interval`, `score-threshold`, `iou-threshold`, and `max-detections` can also be changed while the pipeline is running. See [PLUGIN_API.md](PLUGIN_API.md) for every property, keypoint list command, and metadata layout.
 
 ## GStreamer basics
 
@@ -87,26 +74,24 @@ Advanced uses. Run them on the board from the Demo root, after `source gstreamer
 
 | Example | What it does |
 | --- | --- |
-| [02 Many streams](#02-many-streams) | Decode N videos, run one `pandorartmw` across all or selected streams, draw skeletons with `pandoraoverlay` before composition, and serve one 1080p grid over RTSP |
-| [03 Pose on RTSP cameras](#03-pose-on-rtsp-cameras) | Pull 1–4 RTSP cameras, estimate poses, draw skeletons and push a 2×2 view to an RTSP server |
-| [04 Read the results](#04-read-the-results) | Read `ObjectDetection` and `PoseEstimation` buffer metadata in Python or C |
-| [05 Input formats](#05-input-formats) | Compare the hardware-decoded NV12 direct fast path (recommended) vs the system-memory RGB input path on the same video source |
-| [06 External detector (YOLOv5s)](#06-external-detector-yolov5s) | Chain `pandorayolov5 class-id=0` (or custom upstream ROI boxes) into pose-only `pandorartmw` (no `detector=` property) |
+| [02 Many streams](#02-many-streams) | Decodes N videos (1–32), batches analyzed streams through one three-element chain, composes one grid and serves RTSP (`demo/gstreamer/` Web Demo runs the same architecture) |
+| [03 Live RTSP streams](#03-live-rtsp-streams) | Pulls 1–4 live RTSP streams with leaky input queues, runs pose estimation and pushes a 2×2 view to an RTSP server |
+| [04 Read the results](#04-read-the-results) | Reads `ObjectDetection` and 133-keypoint `PoseEstimation` buffer metadata in Python or C |
+| [05 Input formats](#05-input-formats) | Compares `GBM NV12 EGL`, `GBM NV12 CPU`, and system-memory `RGB` preprocessing paths on the same video |
+| [06 External detector](#06-external-detector) | Feeds external person boxes (`GstVideoRegionOfInterestMeta`, e.g. from YOLOv5s) into pose-only `pandorartmwpreproc -> pandorartmwinfer -> pandorartmwpost` |
 
 ### 02 Many streams
 
 ```bash
-gstreamer/examples/02_many_streams.sh                         # 4 streams by default
-gstreamer/examples/02_many_streams.sh 8                       # 8 streams (uses samples/videos/duo_workout.mp4)
-gstreamer/examples/02_many_streams.sh my_video.mp4 8          # 8 streams from your own MP4
-DETECT="1 3 5 7" gstreamer/examples/02_many_streams.sh 8      # analyze selected streams only
+gstreamer/examples/02_many_streams.sh 4
+DETECT="0 2" INTERVAL=1 gstreamer/examples/02_many_streams.sh 4
 ```
 
-Open `rtsp://<board-ip>:8554/overview` in VLC or ffplay. The terminal prints CPU and memory usage every 5 seconds. Each analyzed stream passes through `pandoraoverlay draw-boxes=false` before `qtivcomposer` scales it into the grid. Hardware codec sessions cap concurrent decoders next to the encoder at 16 on QCS8550.
+Open `rtsp://<board-ip>:8554/overview` in VLC or ffplay. The terminal prints CPU and memory usage every 5 seconds. Unanalyzed streams bypass the three-element chain directly into the composer.
 
-### 03 Pose on RTSP cameras
+### 03 Live RTSP streams
 
-To try it on one board, start a source stream and an RTSP sink in two other terminals:
+To try it on one board, start an RTSP source and a recording server in two other terminals:
 
 ```bash
 gstreamer/basics/05_rtsp_serve.sh samples/videos/duo_workout.mp4
@@ -116,14 +101,14 @@ gstreamer/basics/05_rtsp_serve.sh --record
 Then run:
 
 ```bash
-gstreamer/examples/03_pose_rtsp.sh rtsp://127.0.0.1:8555/live rtsp://127.0.0.1:8554/live
+gstreamer/examples/03_pose_rtsp.sh
 ```
 
-Watch the pushed 2×2 output at `rtsp://<board-ip>:8555/live`. Press `Ctrl-C` to stop; the script prints a summary of analyzed frames and detected persons.
+Each camera branch uses `queue max-size-buffers=1 leaky=downstream` before `pandorartmwpreproc` to keep live latency bounded with 100% frame-to-pose synchronization.
 
 ### 04 Read the results
 
-Python (uses system Python with `python3-gi`):
+Python (use `/usr/bin/python3` for `python3-gi`):
 
 ```bash
 /usr/bin/python3 gstreamer/examples/04_read_results/read_results.py
@@ -136,55 +121,42 @@ gstreamer/examples/04_read_results/build.sh
 gstreamer/examples/04_read_results/read_results
 ```
 
-Both default to `samples/videos/duo_workout.mp4` if omitted (or accept your own H.264 MP4 as the first argument) and attach a pad probe after `pandorartmw` to read `GstVideoRegionOfInterestMeta` (`ObjectDetection` + `PoseEstimation`) from output buffers.
+You should see per-person boxes, confidence, and 133-keypoint nose coordinates printed every 30 frames:
+
+```text
+frame 30: 2 persons
+  person[0] 91% box=(372,138 175x486) kpts=130/133 nose=(463.2,202.4 s=0.91)
+  person[1] 89% box=(752,175 204x474) kpts=128/133 nose=(844.5,241.8 s=0.88)
+end of stream after 276 frames
+```
+
+Put your own application logic inside the `on_frame` pad probe callback.
 
 ### 05 Input formats
 
-Compare the recommended hardware-decoded `NV12` direct fast path against a system-memory `RGB` input path on the same video source:
+Compare Adreno EGL/GLES NV12 zero-copy (`egl`), CPU NEON NV12 fallback (`cpu`), and system-memory `RGB` (`rgb`) on the same video:
 
 ```bash
-gstreamer/examples/05_input_formats.sh                 # runs both nv12 and rgb (FORMAT=all)
-FORMAT=nv12 gstreamer/examples/05_input_formats.sh     # hardware-decoded NV12 direct (recommended)
-FORMAT=rgb  gstreamer/examples/05_input_formats.sh     # system-memory RGB input path
+gstreamer/examples/05_input_formats.sh             # runs all three (FORMAT=all)
+FORMAT=egl gstreamer/examples/05_input_formats.sh  # recommended hardware NV12 path
 ```
 
-Example output on the 11 s 720p25 `samples/videos/duo_workout.mp4` sample:
+Feed hardware-decoded `NV12` directly into `pandorartmwpreproc`; avoid inserting `videoconvert ! video/x-raw,format=RGB` after a hardware decoder.
 
-```text
-=== [nv12] Hardware-decoded NV12 (GBM) direct -> pandorartmw (fused NV12 NEON fast path, recommended) ===
-  result:     3 frames analyzed, 2 persons in the last one
-  wall time:  0.65 s (645.4 ms)
-  throughput: 427.6 FPS (276 frames)
-=== [rgb] System-memory RGB -> pandorartmw (for OpenCV / appsrc / software RGB sources; do NOT convert hardware NV12 to RGB) ===
-  result:     25 frames analyzed, 2 persons in the last one
-  wall time:  3.04 s (3035.7 ms)
-  throughput: 90.9 FPS (276 frames)
-```
+### 06 External detector
 
-Use the `NV12` direct path for all hardware-decoded video and camera pipelines — `pandorartmw` detects `NV12` and its colorimetry (`BT.601` / `BT.709`) automatically and runs the fused `pandora-vision` NV12 NEON preprocessing fast path. Do **not** insert `videoconvert ! video/x-raw,format=RGB` after a hardware decoder. Use the `RGB` path only when your upstream already produces system-memory RGB frames (for example OpenCV, `appsrc`, or software RGB sources), where `pandorartmw` accepts `RGB` natively without converting back to NV12.
-
-### 06 External detector (YOLOv5s)
-
-Omit the `detector=` property on `pandorartmw` to run **pose-only** mode: `pandorartmw` loads only RTMW (Cocktail14 WholeBody) and consumes person boxes attached upstream via standard `GstVideoRegionOfInterestMeta` (`ObjectDetection` with `label="person"` or `class-id=0`, or raw person ROIs).
-
-Because Qualcomm QNN enforces one HTP runtime per process, run an external QNN detector (such as `pandora_yolov5`) in a separate process and pass its `[x1, y1, x2, y2]` person boxes to a GStreamer pad probe (or use an in-process non-QNN detector/tracker):
+Run pose-only inference without loading RTMDet by supplying upstream `GstVideoRegionOfInterestMeta` boxes:
 
 ```bash
-# Run with live YOLOv5s person detection (Process 1) -> pose-only pandorartmw (Process 2)
-YOLOV5_REPO=/path/to/YOLOv5 gstreamer/examples/06_with_yolov5.sh
-
-# Or run standalone with built-in sample person boxes (no YOLOv5 repo required)
 gstreamer/examples/06_with_yolov5.sh
 ```
 
-The C pad-probe source lives in `gstreamer/examples/06_upstream_roi/inject_boxes.c` (built automatically by `06_upstream_roi/build.sh`).
-
 ## Requirements
 
-Ubuntu 22.04 or later (aarch64) with GStreamer 1.20+ and the board's Qualcomm hardware video elements. You also need a device license: without a valid one (`sudo lms check`), `pandorartmw` refuses to start and reports the authorization error. On another board image, change only [basics/profile.sh](basics/profile.sh), which names the decoder, encoder and composer.
+Linux aarch64 with GStreamer 1.20+ (`gstreamer1.0-tools`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `python3-gi`). You also need a device license: without a valid one (`sudo lms check`), `pandorartmwinfer` refuses to start and reports the authorization error. [basics/profile.sh](basics/profile.sh) auto-detects the available hardware decoder, encoder and composer (`qtic2vdec`/`qtic2venc`/`qtivcomposer` vs `v4l2h264dec`/`v4l2h264enc`/`compositor`).
 
 ## Documentation
 
-- [PLUGIN_API.md](PLUGIN_API.md): pads, properties, keypoints, outputs, `pandoraoverlay`, errors and limits
+- [PLUGIN_API.md](PLUGIN_API.md): pads, properties, keypoints, outputs, errors and limits
 - [basics/README.md](basics/README.md): the GStreamer basics, with links to the official GStreamer and Qualcomm documentation and notes from our boards
-- `plugins/`: `libgstpandorartmw.so` and `libgstpandoraoverlay.so`; `setup_env.sh` makes them loadable with the Pandora Runtime installed in the Demo's environment
+- `plugins/`: `libgstpandorartmw.so` (`pandorartmwpreproc`, `pandorartmwinfer`, `pandorartmwpost`) and `libgstpandoraoverlay.so` (`pandoraoverlay`); `setup_env.sh` makes them loadable with the Pandora Runtime installed in the Demo's environment

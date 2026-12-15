@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 #define PRTM_API __attribute__((visibility("default")))
-#define PRTM_VERSION "1.0.0"
+#define PRTM_VERSION "1.1.0"
 
 /* Largest number of items in one native NPU batch call. */
 #define PRTM_MAX_BATCH 32u

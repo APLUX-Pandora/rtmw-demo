@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
     snprintf(desc, sizeof(desc),
              "filesrc location=\"%s\" ! qtdemux ! h264parse ! %s ! "
              "identity name=inject ! "
-             "pandorartmw name=pose model=\"%s\" precision=\"%s\" analysis-fps=10 post-messages=true ! "
+             "queue ! pandorartmwpreproc ! queue ! pandorartmwinfer name=pose model=\"%s\" precision=\"%s\" ! queue ! pandorartmwpost post-messages=true ! "
              "pandoraoverlay draw-boxes=false ! fakesink sync=false",
              input_mp4, decoder, model_dir, precision);
     g_free(decoder);
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
     gst_object_unref(pipeline);
 
     if (exit_code != 0) return exit_code;
-    printf("Pose-only pandorartmw (upstream %d ROI boxes): %d frames analyzed | last: count=%u, det-ms=%.3f, pose-ms=%.3f\n",
+    printf("Pose-only pandorartmwpreproc/infer/post (upstream %d ROI boxes): %d frames analyzed | last: count=%u, det-ms=%.3f, pose-ms=%.3f\n",
            ctx.count, msg_count, last_persons, last_det_ms, last_pose_ms);
     if (msg_count == 0 || last_det_ms != 0.0 || last_persons != (guint)ctx.count) {
         fprintf(stderr, "Unexpected result: msg_count=%d det-ms=%.3f count=%u expected=%d\n",

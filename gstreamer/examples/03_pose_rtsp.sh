@@ -1,11 +1,14 @@
 #!/bin/bash
-# 03 Estimate whole-body poses on 1-4 RTSP cameras and push one 2x2 view to an RTSP server.
-# Hardware-decoded NV12 (GBM) feeds directly into pandorartmw (fused NV12 NEON fast path; do not insert videoconvert to RGB).
+# 03 Estimate whole-body poses on 1-4 live RTSP cameras and push one 2x2 view to an RTSP server.
+# Hardware-decoded NV12 (GBM) feeds through a leaky queue (max-size-buffers=1 leaky=downstream)
+# into the v2 three-stage chain (pandorartmwpreproc -> pandorartmwinfer -> pandorartmwpost) for
+# low-latency frame-synchronous pose estimation without videoconvert to RGB.
 #   usage:  gstreamer/examples/03_pose_rtsp.sh [OUTPUT_URL=rtsp://127.0.0.1:8555/live] [CAMERA_URL ...=rtsp://127.0.0.1:8554/live]
 #           To try it on one board, first start in two other terminals:
 #             gstreamer/basics/05_rtsp_serve.sh samples/videos/duo_workout.mp4
 #             gstreamer/basics/05_rtsp_serve.sh --record
-#   env:    MODEL, DETECTOR, PRECISION, SCORE_THRESHOLD, MAX_DETECTIONS, OVERLAY, ANALYSIS_FPS (default 10)
+#   env:    MODEL, DETECTOR, PRECISION, BACKEND (default: auto), INTERVAL (default: 0),
+#           DEVICE_ID (default: 0), SCORE_THRESHOLD, MAX_DETECTIONS, OVERLAY
 set -u
 . "$(dirname "$0")/_common.sh"
 OUT_URL=${1:-rtsp://127.0.0.1:8555/live}; shift || true
@@ -13,16 +16,17 @@ OUT_URL=${1:-rtsp://127.0.0.1:8555/live}; shift || true
 [ $# -le 4 ] || { echo "give 1 to 4 camera URLs" >&2; exit 1; }
 LOG=pose_rtsp.log
 Q="queue max-size-buffers=2 max-size-bytes=0 max-size-time=0"
-P="pandorartmw name=pose model=$MODEL detector=$DETECTOR precision=$PRECISION score-threshold=$SCORE_THRESHOLD max-detections=$MAX_DETECTIONS analysis-fps=${ANALYSIS_FPS:-10} post-messages=true"
-P="$P $COMPOSER name=mix background=0 $COMPOSER_OPTS"
+LQ="queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream"
+P="pandorartmwpreproc name=pre backend=$BACKEND interval=$INTERVAL ! $Q ! pandorartmwinfer name=inf model=$MODEL detector=$DETECTOR precision=$PRECISION device-id=$DEVICE_ID ! $Q ! pandorartmwpost name=post score-threshold=$SCORE_THRESHOLD max-detections=$MAX_DETECTIONS post-messages=true"
+P="$P $COMPOSER name=mix background=$COMPOSER_BG $COMPOSER_OPTS"
 i=0
-for url in "$@"; do P="$P sink_$i::position=<$(( (i%2)*960 )),$(( (i/2)*540 ))> sink_$i::dimensions=<960,540>"; i=$((i+1)); done
+for url in "$@"; do P="$P $(composer_pad_opts $i $(( (i%2)*960 )) $(( (i/2)*540 )) 960 540)"; i=$((i+1)); done
 P="$P ! $HW_CAPS,width=1920,height=1080 ! $Q"
-P="$P ! $H264_ENC control-rate=constant target-bitrate=6000000 ! h264parse ! rtspclientsink location=$OUT_URL protocols=tcp"
+P="$P ! $H264_ENC $(h264_enc_opts 6000000) ! h264parse ! rtspclientsink location=$OUT_URL protocols=tcp"
 i=0
 for url in "$@"; do
-  P="$P rtspsrc location=$url protocols=tcp latency=200 ! rtph264depay ! h264parse ! $H264_DEC ! $HW_CAPS ! $Q ! pose.sink_$i"
-  P="$P pose.src_$i ! $Q ! $OVERLAY draw-boxes=$DRAW_BOXES ! mix.sink_$i"
+  P="$P rtspsrc location=$url protocols=tcp latency=200 ! rtph264depay ! h264parse ! $H264_DEC ! $HW_CAPS ! $LQ ! pre.sink_$i"
+  P="$P post.src_$i ! $Q ! $OVERLAY draw-boxes=$DRAW_BOXES ! mix.sink_$i"
   i=$((i+1))
 done
 cameras="$# camera"; [ $# -gt 1 ] && cameras="${cameras}s"

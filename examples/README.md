@@ -78,6 +78,24 @@ RGB modes identical (path / PIL / ndarray): True
 NV12 vs RGB parity: persons=2/2, min_box_IoU=0.9796, mean_kp_diff=10.58 px
 ```
 
+### estimate_with_boxes.py
+
+Run RTMW pose estimation using externally supplied person bounding boxes (without loading the built-in RTMDet detector). Pass `--image` and repeatable `--box x1,y1,x2,y2` flags to supply custom boxes, or run without arguments to use the sample boxes on `bus_stop.jpg`:
+
+```bash
+python examples/python/estimate_with_boxes.py
+```
+
+Output:
+
+```text
+rtmw_s (w8a16), detector=None
+2 boxes on bus_stop.jpg (1920x1281) | E2E=3.36 ms | NPU=2.60 ms (det=0.00 ms + pose=2.60 ms)
+  person[0] box=[926.1, 87.9, 1221.4, 1205.8]  body_mean=0.695  all133_mean=0.654
+  person[1] box=[548.5, 135.8, 987.2, 1226.9]  body_mean=0.602  all133_mean=0.573
+Saved examples/bus_stop_poses_boxes.jpg
+```
+
 ## C example
 
 ### estimate_pose.c

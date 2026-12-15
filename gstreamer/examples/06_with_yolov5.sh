@@ -1,16 +1,16 @@
 #!/bin/bash
-# 06 External detector (YOLOv5s -> pose-only pandorartmw):
+# 06 External detector (YOLOv5s -> pose-only v2 RTMW chain):
 #
 # Built-in detector vs external detector in GStreamer:
 #   1) Built-in RTMDet-nano (default in 01_quick_start.sh):
 #        DETECTOR=models/rtmdet_nano_person gstreamer/examples/01_quick_start.sh
-#   2) Built-in RTMDet-m (higher person recall, same element):
+#   2) Built-in RTMDet-m (higher person recall, same three-element chain):
 #        DETECTOR=models/rtmdet_m_person gstreamer/examples/01_quick_start.sh
 #   3) External QNN detector (this script, using YOLOv5s as an example):
-#        Because Qualcomm QNN allows one HTP runtime per process, run the external QNN detector
-#        (pandora_yolov5) in Process 1 to produce person [x1, y1, x2, y2] boxes, and pass those
-#        boxes into Process 2 where a pad probe attaches GstVideoRegionOfInterestMeta onto each
-#        NV12 frame for pose-only `pandorartmw` (NO `detector=` property, det-ms=0.0).
+#        Runs pandora_yolov5 in Process 1 to produce person [x1, y1, x2, y2] boxes, and passes
+#        those boxes into Process 2 where a pad probe attaches GstVideoRegionOfInterestMeta onto
+#        each NV12 frame for pose-only `pandorartmwpreproc -> pandorartmwinfer -> pandorartmwpost`
+#        (NO `detector=` property, det-ms=0.0).
 #
 #   usage:
 #     gstreamer/examples/06_with_yolov5.sh                         # uses default sample boxes if YOLOV5_REPO is unset
@@ -41,14 +41,12 @@ if [ -n "${YOLOV5_REPO:-}" ]; then
     exit 1
   fi
   FRAME_JPG=$(mktemp /tmp/yolov5_frame_XXXXXX.jpg)
-  trap 'rm -f "$FRAME_JPG"' EXIT
+  Y_OUT=$(mktemp /tmp/yolov5_out_XXXXXX.txt)
+  Y_ERR=$(mktemp /tmp/yolov5_err_XXXXXX.txt)
+  trap 'rm -f "$FRAME_JPG" "$Y_OUT" "$Y_ERR"' EXIT
   ffmpeg -y -i "$IN" -frames:v 1 -q:v 2 "$FRAME_JPG" -loglevel error
   echo "[Process 1] Running YOLOv5s person detection ($YOLOV5_MODEL, $YOLOV5_PRECISION, class_id=0)..."
-  while IFS= read -r line; do
-    if [[ "$line" =~ ^[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?$ ]]; then
-      BOX_ARGS+=("$line")
-    fi
-  done < <("$YOLOV5_PY" - "$YOLOV5_MODEL" "$YOLOV5_PRECISION" "$FRAME_JPG" 2>/dev/null <<'PYEOF'
+  if ! "$YOLOV5_PY" - "$YOLOV5_MODEL" "$YOLOV5_PRECISION" "$FRAME_JPG" >"$Y_OUT" 2>"$Y_ERR" <<'PYEOF'
 import sys
 from pandora_yolov5 import ObjectDetectionModel
 model_dir, prec, img_path = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -57,7 +55,16 @@ with ObjectDetectionModel.from_pretrained(model_dir, precision=prec) as m:
     for b in dets.boxes:
         print(f"{b[0]:.1f},{b[1]:.1f},{b[2]:.1f},{b[3]:.1f}")
 PYEOF
-)
+  then
+    echo "[Process 1] YOLOv5s detection failed:" >&2
+    cat "$Y_ERR" >&2
+    exit 1
+  fi
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?$ ]]; then
+      BOX_ARGS+=("$line")
+    fi
+  done < "$Y_OUT"
   echo "  YOLOv5s detected ${#BOX_ARGS[@]} person(s): ${BOX_ARGS[*]}"
   if [ "${#BOX_ARGS[@]}" -eq 0 ]; then
     echo "No persons detected by YOLOv5s in $IN" >&2
@@ -67,6 +74,6 @@ else
   echo "[Standalone mode] YOLOV5_REPO not set; using built-in sample person boxes (pass YOLOV5_REPO=/path/to/YOLOv5 to run live YOLOv5s)."
 fi
 
-echo "[Process 2] Running pose-only pandorartmw ($MODEL, $PRECISION, NO detector= property)..."
+echo "[Process 2] Running pose-only pandorartmwpreproc -> pandorartmwinfer -> pandorartmwpost ($MODEL, $PRECISION, NO detector= property)..."
 export H264_DEC HW_CAPS
 "$ROI_DIR/inject_boxes" "$IN" "$MODEL" "$PRECISION" "${BOX_ARGS[@]}"

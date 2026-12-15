@@ -8,6 +8,9 @@ DETECTOR=${DETECTOR:-$DEMO_ROOT/models/rtmdet_nano_person}
 PRECISION=${PRECISION:-w8a16}
 SCORE_THRESHOLD=${SCORE_THRESHOLD:-0.5}
 MAX_DETECTIONS=${MAX_DETECTIONS:-32}
+BACKEND=${BACKEND:-auto}
+INTERVAL=${INTERVAL:-0}
+DEVICE_ID=${DEVICE_ID:-0}
 OVERLAY=${OVERLAY:-pandoraoverlay}
 DRAW_BOXES=${DRAW_BOXES:-false}
 DEFAULT_VIDEO="$DEMO_ROOT/samples/videos/duo_workout.mp4"
@@ -21,14 +24,13 @@ require_input_video() {
   fi
 }
 
-if ! gst-inspect-1.0 pandorartmw > /dev/null 2>&1; then
-  echo "pandorartmw cannot be loaded; run first: source gstreamer/setup_env.sh" >&2
-  exit 1
-fi
-if ! gst-inspect-1.0 "$OVERLAY" > /dev/null 2>&1; then
-  echo "$OVERLAY cannot be loaded; run first: source gstreamer/setup_env.sh" >&2
-  exit 1
-fi
+for _elem in pandorartmwpreproc pandorartmwinfer pandorartmwpost "$OVERLAY"; do
+  if ! gst-inspect-1.0 "$_elem" > /dev/null 2>&1; then
+    echo "$_elem cannot be loaded; run first: source gstreamer/setup_env.sh" >&2
+    exit 1
+  fi
+done
+unset _elem
 
 # summarize LOG: "<analyzed> frames analyzed, <n> persons in the last one"
 summarize() {
